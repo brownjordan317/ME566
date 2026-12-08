@@ -1,0 +1,465 @@
+% !TeX program = pdflatex
+\documentclass[conference,letterpaper]{IEEEtran}
+\usepackage{amsmath,amssymb,graphicx,booktabs,array,url,microtype}
+\usepackage[hidelinks]{hyperref}
+\newcommand{\code}[1]{\nolinkurl{#1}}
+\expandafter\def\expandafter\UrlBreaks\expandafter{\UrlBreaks\do\(\do\)\do\,\do\=}
+\newcommand{\runpath}{../outputs/run}
+\hypersetup{pdftitle={Structure from Motion from a Phone Video: ME 566 Homework 5},
+pdfauthor={Jordan Brown}}
+\input{\runpath/report_values.tex}
+\input{figures/dtu_counts.tex}
+\title{Structure from Motion from a Phone Video}
+\author{\IEEEauthorblockN{Jordan Brown}
+\IEEEauthorblockA{ME 566\\Homework 5: Structure from Motion}}
+
+\begin{document}
+\raggedbottom
+\maketitle
+\noindent\textbf{AI Use Disclosure:} OpenAI Codex assisted with code adaptation,
+numerical analysis, and writing and formatting this report.
+\par\medskip
+\begin{abstract}
+A video sequence captures an orbit around a stationary RC truck with focus
+locked and camera intrinsics held fixed. Feature matches and calibrated OpenCV
+triangulation recover 12 truck points from two images. An incremental structure-from-motion pipeline registers \NumRegistered{}
+of \NumSampled{} keyframes and reconstructs a colored sparse point cloud.
+The two estimates differ by a median of \MedianDistance{} baseline lengths
+on the selected points. Using the full sequence reduces the conditional depth
+standard deviation by a median factor of \DepthSigmaRatio{} with the fitted
+camera poses held fixed.
+\end{abstract}
+\begin{IEEEkeywords}
+structure from motion, feature tracking, essential matrix, triangulation, bundle adjustment
+\end{IEEEkeywords}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=.92\textwidth]{\runpath/truck_reconstruction.png}
+\caption{Reconstructed RC truck. Both views show the same \NumTruckPoints{}
+colored 3D points from the full orbit. The three-view silhouette filter removes
+most surrounding carpet and room points.}
+\label{fig:cloud}
+\end{figure*}
+
+\section{Task 1: Capture and Camera Calibration}
+The object is a stationary RC truck on a patterned floor. The phone camera moves
+around the object while changing height and viewing angle. The input
+\code{car_scan.mp4} is about 60 seconds long. \code{cal.mp4} shows a checkerboard
+from several positions and angles. The videos are in \code{jordans_phone_vids/}.
+The portrait orientation comes from the video metadata. The analysis uses
+540 by 960 pixels after decoding and resizing both clips the same way.
+\code{additional_scan.mp4} depicts a different object.
+
+\begin{figure}[b]
+\centering
+\includegraphics[height=1.25in]{\runpath/calibration_view.jpg}
+\caption{Detected inner corners in a frame from the checkerboard video.}
+\label{fig:calibration}
+\end{figure}
+The calibration samples one frame per nominal second and detects a $9\times 6$
+grid of inner corners. Each board point is $(j,k,0)$ in units of one
+checker square. OpenCV~\cite{opencv} fits a common intrinsic matrix and distortion parameters
+and one rotation and translation per board view. Figure~\ref{fig:calibration} shows the detected grid. \NumCal{} views were accepted,
+with \CalRms{} px RMS reprojection error. Intrinsics in working pixels are
+$ f_x=\FocalX$, $f_y=\FocalY$, $c_x=\CentreX$, and $c_y=\CentreY$.
+The Brown distortion coefficients $(k_1,k_2,p_1,p_2,k_3)$ are
+$(\Distortion)$.
+
+For a point $\mathbf X$ in a chosen world frame, camera $i$ sees it at
+$\mathbf c_i=R_i\mathbf X+\mathbf t_i=(X_i,Y_i,Z_i)^T$.
+Write $x=X_i/Z_i$, $y=Y_i/Z_i$, $r^2=x^2+y^2$ and
+$g=1+k_1r^2+k_2r^4+k_3r^6$. The distorted coordinates are
+\[
+\begin{aligned}
+x_d &= xg+2p_1xy+p_2(r^2+2x^2),\\
+y_d &= yg+p_1(r^2+2y^2)+2p_2xy .
+\end{aligned}
+\]
+Calibration minimizes the sum of squared differences between detected
+board corners and predicted pixels $(f_xx_d+c_x, f_yy_d+c_y)$.
+
+The code undistorts each car frame using this calibration and retains the same
+matrix $K=\left[\begin{smallmatrix}f_x&0&c_x\\0&f_y&c_y\\0&0&1\end{smallmatrix}\right]$.
+All later observations are in these rectified images. The analysis assumes the
+two clips share a camera mode and fixed intrinsics. Focus changes, electronic
+stabilization, rolling shutter, motion blur and poorly constrained distortion at
+the image edges can affect reconstruction.
+
+\section{Task 2: Selecting and Tracking Truck Features}
+Processing samples every $\operatorname{round}(0.5 f)$ frames, where $f$ is the
+decoder's nominal frame rate. This gives \NumSampled{} keyframes across the video.
+Using the whole orbit as a keyframe sequence keeps image displacement large
+enough to carry information and limits redundant matches and computation.
+Frame IDs in filenames are zero-based; seconds are frame index divided by $f$.
+
+COLMAP extracts SIFT features and compares descriptors in each of the next ten
+keyframes. SIFT describes the local gradient distribution around a scale-space
+extremum. The matching stage uses descriptor distance, the nearest-to-second
+nearest distance ratio, and mutual cross-checking. COLMAP verifies the match
+geometry before connecting observations into tracks. Texture on the static floor
+can support pose estimation. The points reported below are on the car.
+
+The car region was outlined manually in frame \FrameA{} (\TimeA{} s) using
+the polygon in \code{compare.py}. This frame shows decals, roof hardware and bed
+detail. A feature is eligible when its first observation lies in this polygon,
+the pair passes OpenCV pose and cheirality checks, and both pair observations have
+the same full-map point ID across a track of at least four keyframes. Each
+view contributes one observation. The pair keeps its exact matched detections;
+elsewhere a duplicate detection with smaller mapped reprojection error wins.
+The code
+sorts by decreasing track length, then by point ID, and keeps up to 12 points
+spaced at least 32 px apart in the first image. There were \NumShared{} eligible
+tracks and \NumSelected{} selected. Each selected point was observed in
+\MinTrack{} to \MaxTrack{} registered frames (median \MedianTrack).
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=.80\textwidth]{\runpath/tracking.png}
+\caption{Tracking evidence. Identical numbers mark the same truck feature across keyframes. A and B are the two-image pair.}
+\label{fig:tracking}
+\end{figure*}
+Figure~\ref{fig:tracking} shows the tracked observations. The panels include the reconstruction pair and additional
+views with at least three selected observations. Labels appear only where
+COLMAP retained an observation. Changes in visibility, foreshortening and
+reflections can interrupt a track; the code leaves gaps where correspondence
+could not be established. Exact frame-by-frame pixel observations are in
+\code{outputs/run/results.json}.
+
+\section{Task 3: Two-Image OpenCV Reconstruction}
+Frame A remained fixed at \FrameA. The following ten keyframes were considered
+as frame B. The two-image pose was estimated independently from the two images'
+raw SIFT matches. OpenCV fits an essential matrix with RANSAC and selects the
+relative pose with positive depths. At least 30 retained matches inside the car
+polygon and median car-ray parallax between $3^\circ$ and $25^\circ$ were
+required. The table lists candidates with at least 30 car pose inliers. The score is $n_\mathrm{car}\sin^2\tilde\alpha$, where $n_\mathrm{car}$
+is the number of car inliers and $\tilde\alpha$ is their median triangulation
+angle. For point $\mathbf X$, use the angle between rays
+$\mathbf X-\mathbf C_A$ and $\mathbf X-\mathbf C_B$. This rewards overlap and favors angles that better constrain depth. Nearly coincident viewpoints
+give poorly resolved depth. Large viewpoint changes can hide surfaces and
+break matching.
+
+\begin{table}[t]
+\centering
+\caption{Candidate second images. Angles are in degrees.}
+\label{tab:pairs}
+\scriptsize
+\setlength{\tabcolsep}{2.5pt}
+\begin{tabular}{@{}lrrrrrl@{}}
+\toprule
+Frame B & Raw & Pose & Truck & Angle & Score & \\
+\midrule
+\csname @@input\endcsname \runpath/pair_candidates.tex\space
+\bottomrule
+\end{tabular}
+\end{table}
+
+Table~\ref{tab:pairs} lists the scored candidates. The selected pair, \FrameA{} and \FrameB{} (\TimeA{} s and \TimeB{} s),
+had \PairInliers{} pose inliers out of \PairMatches{} raw matches, including
+\PairCarInliers{} car inliers, with \PairParallax$^\circ$ median car parallax.
+This preserves common detail while providing a measurable change in viewpoint.
+
+For pixel $\tilde{\mathbf u}_i=(u_i,v_i,1)^T$, the ray in camera coordinates
+is $\mathbf x_i=K^{-1}\tilde{\mathbf u}_i$. Relative motion satisfies
+\[
+\mathbf x_B^T E\mathbf x_A=0,\qquad E=[\mathbf t]_{\times}R .
+\]
+Here $R$ maps directions from A to B, and $[\mathbf t]_{\times}\mathbf v$
+is the cross product $\mathbf t\times\mathbf v$. The five-point essential
+solver supplies RANSAC hypotheses. Decomposition gives rotation and translation
+direction candidates; \code{recoverPose} uses positive depth in both cameras to
+choose one. It returns $\|\mathbf t\|=1$.
+
+Let $P_A=K[I\mid 0]$ and $P_B=K[R\mid\mathbf t]$. Triangulation stacks two
+equations from each observation into $D\mathbf X_h=0$:
+\[
+D_i=\begin{bmatrix}
+u_i P_{i,3}-P_{i,1}\\
+v_i P_{i,3}-P_{i,2}
+\end{bmatrix},\quad
+D=\begin{bmatrix}D_A\\D_B\end{bmatrix}.
+\]
+$P_{i,j}$ is row $j$ of projection matrix $P_i$. OpenCV solves the homogeneous
+linear system by taking its smallest right singular vector, then the code divides
+by its fourth coordinate, $\mathbf X=\mathbf X_{h,1:3}/X_{h,4}$. The resulting units are the length of the A--B baseline.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{figures/dtu_examples.jpg}
+\caption{Supplemental DTU scenes. Each photograph is paired with a rendering
+of the sparse SfM landmarks using the estimated camera for that view.}
+\label{fig:dtu}
+\end{figure*}
+
+\section{Task 4: Reconstruction from the Full Orbit}
+The sparse entry point adapts the COLMAP sequence-mapping stage in
+\code{me566_project/recon/cameras/solve.py} and \code{sfm.py} (revision
+\code{2c2c0aa}). It uses stock CPU SIFT and sequential matching. This keeps the
+assignment runnable without the project GPU matching stack. COLMAP~\cite{colmap} initializes
+from a verified image pair, registers additional frames from 2D-to-3D matches
+using robust perspective-n-point pose estimation, triangulates new tracks,
+and alternates registration with local and global bundle adjustment.
+The output contains \NumRegistered{} of \NumSampled{} input keyframes from
+\FirstRegistered{} to \LastRegistered{} s and \NumMapPoints{} sparse points,
+including static background features used in the camera solve.
+The four unregistered keyframes occur at the end, as the phone swings
+downward and the truck leaves the frame.
+
+In rectified pixels define the projection
+$\pi_K(X,Y,Z)=(f_xX/Z+c_x,\,f_yY/Z+c_y)^T$. If $\mathcal O$ is the set of
+verified camera-point observations and $\mathbf u_{ij}$ is the measured
+location of point $j$ in camera $i$, the global bundle-adjustment
+objective is
+\[
+\min_{\{R_i,\mathbf t_i,\mathbf X_j\}}
+\sum_{(i,j)\in\mathcal O}
+\left\|\pi_K(R_i\mathbf X_j+\mathbf t_i)-\mathbf u_{ij}\right\|^2.
+\]
+The local adjustment~\cite{mapper} applies $\rho(s)=2(\sqrt{1+s}-1)$ to each squared
+reprojection norm $s$ (Soft L1 at scale 1 px). This reduces the influence of
+large residuals during incremental registration. Intrinsics remain fixed. The camera centre is $-R_i^T\mathbf t_i$.
+Before export, each selected point is independently refined from all of its
+track observations by minimizing its terms in this objective with the solved
+camera poses fixed. SciPy Levenberg--Marquardt starts at the mapped point and
+uses the analytic Jacobian on page~\pageref{sec:uncertainty}.
+
+\subsection{Reconstructed truck point cloud}
+Figure~\ref{fig:cloud} shows the reconstructed geometry from two viewpoints.
+The full-scene map contains \NumMapPoints{} points, including features on the
+carpet and in the room. For the truck display, every mapped point was projected
+into the hand-traced truck silhouettes in rectified frames 270, 630, and
+1620. The point had to project inside all three outlines with positive depth.
+This crop retained \NumTruckPoints{} points, about 16\% of the scene map.
+Estimating truck surface coverage would require a reference surface.
+The export \code{truck_cloud.ply} stores these points with their COLMAP RGB
+colors in camera A's axes and A--B baseline units. The views in the figure
+are centered and rotated into the principal axes of the cropped cloud.
+
+\subsection{Why the reconstruction is sparse}
+The mapping stage triangulates a 3D point where it finds a repeatable SIFT
+feature in multiple views with consistent geometry. At the working resolution
+of $540\times960$ pixels, decals, lettering, and sharp panel boundaries provide
+more distinctive features than smooth body panels. Fig.~\ref{fig:cloud}
+shows these features as clusters and outlines, with gaps between them.
+As the phone moves from one side of the truck to the other, some features
+disappear behind the body. Reflections on the glossy shell can shift with
+viewpoint, and motion blur can make fine details harder to match. These effects
+can shorten tracks or cause the geometry check to reject matches. The
+three-silhouette crop can also exclude genuine truck points near an outline
+if pose error or a hand-traced boundary moves their projections outside it.
+
+The run ends after sparse feature triangulation and bundle adjustment.
+Registering more views improves camera poses and gives existing features
+more rays for triangulation. A dense reconstruction would require an additional step such as multi-view
+stereo, which estimates and fuses per-pixel depth in overlapping images.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{\runpath/trajectory.png}
+\caption{Camera centres projected onto the first two principal axes of the
+trajectory. Time is shown by color, A and B mark the comparison pair, and
+crosses identify the selected truck points.}
+\label{fig:trajectory}
+\end{figure}
+Figure~\ref{fig:trajectory} shows the recovered camera path around the truck.
+
+\section{Comparison on the Same Truck Points}
+Bundle adjustment estimates an arbitrary global orientation, position, and
+scale. For comparison, transform the full map into camera A's axes and divide
+by the full-map A--B baseline $b=\|\mathbf C_B-\mathbf C_A\|$:
+\[
+\mathbf X_{A,\mathrm{multi}}=(R_A\mathbf X_{\mathrm{map}}+\mathbf t_A)/b .
+\]
+For projection of these normalized points, camera $i$ has rotation $R_iR_A^T$
+and translation $(\mathbf t_i-R_iR_A^T\mathbf t_A)/b$.
+Both estimates are then expressed in camera A's axes ($X$ right, $Y$ down,
+$Z$ forward) and their own A--B baseline units. There is no point-set alignment
+fit. The same numbered feature has matching keypoint indices in both comparison images.
+
+\begin{table*}[t]
+\centering
+\caption{Matched 3D positions and conditional depth uncertainty. All values are in baseline units.}
+\label{tab:coordinates}
+\small
+\begin{tabular}{@{}rr rrr rrr r rr@{}}
+\toprule
+& & \multicolumn{3}{c}{Two images} & \multicolumn{3}{c}{Full sequence} &&
+\multicolumn{2}{c}{$\sigma_Z$} \\
+\cmidrule(lr){3-5}\cmidrule(lr){6-8}\cmidrule(l){10-11}
+ID & Views & $X$ & $Y$ & $Z$ & $X$ & $Y$ & $Z$ & $\Delta$ & Pair & Full \\
+\midrule
+\csname @@input\endcsname \runpath/coordinates.tex\space
+\bottomrule
+\end{tabular}
+\end{table*}
+In Table~\ref{tab:coordinates}, $\Delta=\|\mathbf X_{A,\mathrm{pair}}-\mathbf X_{A,\mathrm{multi}}\|_2$.
+Coordinates, distances and depth standard deviations are all in baseline units.
+No physical length was used to set the scale.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=.86\textwidth]{\runpath/comparison.png}
+\caption{Orthographic projections of the matched 3D points. Each line connects the two estimates of one tracked feature.}
+\label{fig:comparison}
+\end{figure*}
+Figure~\ref{fig:comparison} shows the differences along the X, Y, and Z axes.
+
+The median separation was \MedianDistance{} baselines. The two-image
+estimate gave a larger depth $Z$ for \NumDeeper{} of the \NumSelected{} points. Relative pair rotation
+differed by \RotationDifference$^\circ$ and baseline direction by
+\DirectionDifference$^\circ$ between the two solutions. Median per-point
+reprojection RMS ($\sqrt{\sum_i \|\mathbf r_i\|^2/m}$ over the $m$
+observations of a point) was \PairFitError{} px across the pair with its two-view pose,
+and \MultiFitError{} px across the full tracks with the COLMAP poses. In the
+extra track views outside the pair, projection using the full-map cameras gave
+median RMS of \PairHeldError{} px for the two-image points and
+\MultiHeldError{} px for the full-sequence points. Those extra views were used
+in the full fit, so the comparison measures consistency with the map rather
+than performance on independently held-out data. The pair can fit its own
+observations closely despite depth error: limited parallax and small
+relative-pose errors move triangulated points along the viewing rays. The
+full solution uses more angles and adjusts its poses jointly. Calibration
+and image-formation errors can still bias either reconstruction.
+
+\section{Task 5: Conditional 3D Uncertainty (Extra Credit)}
+\label{sec:uncertainty}
+Following the project method in \code{recon/cameras/point_uncertainty.py},
+linearize predicted pixels in the 3D point and hold the fitted cameras fixed.
+The derivative in camera $i$ is
+\[
+J_i=
+\begin{bmatrix}
+ f_x/Z_i & 0 & -f_x X_i/Z_i^2\\
+ 0 & f_y/Z_i & -f_yY_i/Z_i^2
+\end{bmatrix}R_i .
+\]
+With independent, zero-mean pixel noise of standard deviation
+$\sigma_{\mathrm{px}}=\SigmaPx$ px per axis, the first-order point covariance is
+\[
+\Sigma_{\mathbf X}=\sigma_{\mathrm{px}}^2
+\left(\sum_i J_i^T J_i\right)^{-1},\qquad
+\sigma_Z=\sqrt{(\Sigma_{\mathbf X})_{33}} .
+\]
+The code stacks $J_i$ by observation. If $J=USV^T$, it forms
+$V\operatorname{diag}(\sigma_{\mathrm{px}}^2/s_k^2)V^T$, where $s_k$ are the
+singular values, and rejects geometry with smallest-to-largest singular value ratio at most $10^{-9}$. For the pair this models
+local geometric information around the OpenCV triangulation. The per-point
+covariance matrices for both reconstructions are in \code{results.json}.
+An approximate conditional 95\% interval on depth is
+$Z\pm1.96\sigma_Z$ under the stated Gaussian model.
+
+Median depth standard deviation was \PairDepthSigma{} baselines with two
+images and \MultiDepthSigma{} baselines for the full sequence. The median
+per-point reduction factor was \DepthSigmaRatio. More viewing directions
+constrain motion along the original viewing ray. The chosen noise level is
+a shared sensitivity assumption. Intrinsic calibration, camera pose, match
+systematics, scale and correlated errors are outside this covariance.
+Consequently the uncertainty describes local precision at fixed poses and
+cannot explain or bound all of the difference between the two estimates.
+
+\section{Supplemental DTU Reconstructions}
+DTU's robot-acquired multiview dataset~\cite{dtu} provides two additional
+scenes. The prepared $800\times600$ images, masks, and shared calibration
+come from \code{me566_project} at revision \code{2c2c0aa}. Each scene supplies
+49 input views. The run rescales the supplied intrinsics from $1600\times1200$
+and holds them fixed. The same CPU SIFT, sequential matching, and sparse
+COLMAP mapper used for the truck estimate new camera poses and triangulate
+landmarks directly from the images.
+
+Scan24 (the building) registered \DtuBuildingRegistered{} views and generated
+\DtuBuildingMap{} scene landmarks. Scan63 (the fruit) registered
+\DtuFruitRegistered{} views and generated \DtuFruitMap{} scene landmarks.
+The display retains landmarks with measured features inside the supplied
+object masks in at least three distinct views and a strict majority of their
+track views. This leaves \DtuBuildingObject{} building landmarks and
+\DtuFruitObject{} fruit landmarks. Figure~\ref{fig:dtu} projects these 3D
+points into the estimated camera for each photograph. The building's windows
+and roof edges form clusters. The larger gaps on the fruit's smooth surfaces
+illustrate how sparse feature coverage depends on object texture.
+
+
+
+\section{Reproduction and Submission Files}
+Place \code{car_scan.mp4} and \code{cal.mp4} under \code{jordans_phone_vids/}.
+From \code{Homework/5}, use Python 3.12 and COLMAP 3.9.1. Install the pinned
+Python packages in the supplied requirements file. The scripts use a fresh run
+directory. On a machine where COLMAP is outside the PATH, pass its executable
+with \code{--colmap} and use the package's library path if necessary.
+The accompanying \code{README.md} gives the commands for calibration, camera
+registration, point comparison, and building the PDF.
+Submit the PDF, Python source, requirements, CSV/JSON evidence, and the original
+recordings together. \code{prepare.py} writes rectified frames, calibration, and
+timestamps; \code{map_sequence.py} produces the database, stage logs and sparse
+model. \code{compare.py} exports the plots, per-point coordinates, pixel
+observations and covariance matrices. \code{report_data.py} formats the tables.
+The recordings and bulky intermediate files are kept locally in the repository
+layout.
+
+\appendices
+\section{OpenCV Calls and Settings}
+\small
+\subsection{Decode and sample}
+
+\code{VideoCapture(str(path))} opens the MP4 with the available video backend.
+Read nominal frame rate with \code{get} and \code{CAP_PROP_FPS}. \code{grab()} advances one
+frame and \code{retrieve()} decodes the selected frame from the backend.
+\code{release()} closes it. \code{setNumThreads(4)} limits OpenCV worker
+threads during preparation.
+\subsection{Prepare calibration images}
+
+Call \code{resize} with size $(540,960)$ and \code{interpolation=INTER_AREA}
+for area averaging. Call \code{cvtColor} with \code{COLOR_BGR2GRAY}
+to obtain grayscale. Pass that image, the $(9,6)$ pattern, and the flag
+\code{CALIB_CB_NORMALIZE_IMAGE} to \code{findChessboardCornersSB}
+to detect subpixel corners with histogram normalization. \code{drawChessboardCorners}
+takes the image, $(9,6)$ pattern size, returned corners and detection flag
+to draw the calibration example.
+\subsection{Fit and rectify}
+
+\code{calibrateCamera} takes the
+repeated $54\times3$ board grid and accepted $54\times2$ corner measurements
+with the image dimensions in width-height order. The two \code{None} inputs
+leave intrinsics and distortion for automatic initialization. Default flags use
+the five-coefficient distortion model and default termination settings.
+\code{undistort(image,K,d)} uses the estimated intrinsics and distortion,
+retaining $K$ as the output matrix. \code{imwrite} saves the example with JPEG
+defaults and rectified frames with \code{IMWRITE_JPEG_QUALITY=95}.
+\subsection{Select and fit the pair}
+
+\code{setRNGSeed(566)} seeds OpenCV. \code{findEssentialMat} takes the
+corresponding $N\times2$ rectified pixel arrays, $K$, \code{method=RANSAC},
+\code{prob=0.999}, \code{threshold=1.0} pixels and \code{maxIters=5000}.
+The probability is the RANSAC success target; the threshold is the epipolar
+inlier tolerance. Pass $E$, both pixel arrays, $K$, and the RANSAC mask
+to \code{recoverPose}. It decomposes $E$ and returns a mask after the
+pose-depth check. \code{triangulatePoints} uses the two $3\times4$
+projection matrices $P_A$ and $P_B$ and the retained $2\times N$ observations; it returns
+homogeneous $4\times N$ points.
+\subsection{Restrict points to the car and show tracks}
+
+\code{pointPolygonTest(CAR,uv,False)} tests the reference polygon without
+computing signed distances; boundary and inside values are retained.
+\code{imread(path)} loads color evidence frames. \code{cvtColor(image,COLOR_BGR2RGB)}
+converts OpenCV BGR to the channel order expected by Matplotlib.
+
+\section{COLMAP Settings}
+Feature extraction uses one \code{PINHOLE} camera initialized from calibration,
+with $+0.5$ px principal-point offsets for COLMAP's coordinate convention~\cite{model}.
+Extract and match on CPU with six threads each. Set the SIFT extraction feature limit to 4096. Sequential matching uses overlap
+10 with quadratic extras disabled and default ratio $0.8$ and cross-check.
+The incremental mapper runs with six threads, keeps one model, and disables
+refinement of focal length, principal point and extra intrinsic parameters.
+Loop closure matching is disabled. The text model is exported with \code{model_converter --output_type TXT}.
+Subtract $0.5$ px from exported keypoints before using them with OpenCV.
+The OpenCV two-image pose uses the raw descriptor match list.
+
+\begin{thebibliography}{5}
+\bibitem{opencv} OpenCV, \href{https://docs.opencv.org/4.x/d9/d0c/group__calib3d.html}{Camera Calibration and 3D Reconstruction reference}.
+\bibitem{colmap} J. L. Sch\"onberger and J.-M. Frahm, \href{https://openaccess.thecvf.com/content_cvpr_2016/papers/Schonberger_Structure-From-Motion_Revisited_CVPR_2016_paper.pdf}{Structure-from-Motion Revisited}, CVPR 2016.
+\bibitem{mapper} COLMAP 3.9.1, \href{https://github.com/colmap/colmap/blob/3.9.1/src/colmap/controllers/incremental_mapper.cc}{Incremental mapper and bundle-adjustment defaults}.
+\bibitem{model} COLMAP, \href{https://colmap.github.io/database.html}{Database format} and \href{https://colmap.github.io/format.html}{sparse model format}.
+\bibitem{dtu} R. Jensen, A. Dahl, G. Vogiatzis, E. Tola, and H. Aan\ae s,
+\emph{Large Scale Multi-view Stereopsis Evaluation}, CVPR, 2014.
+\href{https://roboimagedata.compute.dtu.dk/?page_id=36}{DTU MVS dataset}.
+\end{thebibliography}
+\end{document}

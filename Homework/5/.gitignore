@@ -1,4 +1,5 @@
-# Python and notebook caches
+# Local Python environment and caches
+/.venv/
 __pycache__/
 *.py[cod]
 .ipynb_checkpoints/
@@ -7,7 +8,8 @@ __pycache__/
 # Generated run outputs
 /outputs/
 
-# LaTeX build intermediates (keep report source and PDF)
+# LaTeX build intermediates (keep the final PDF at the homework root)
+/latex/report.pdf
 *.aux
 *.log
 *.out
@@ -24,3 +26,6 @@ __pycache__/
 # Local phone recordings and archive
 /jordans_phone_vids/
 /jordans_phone_vids.zip
+
+# Local DTU benchmark scenes
+/dtu/
