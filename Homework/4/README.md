@@ -79,7 +79,7 @@ sharp marker at a modest viewing angle. Incorrect marker size scales translation
 - `aruco/visualization.py`: marker outlines, axes, and motion annotations.
 - `main.py`: existing-reader integration, CLI, and PNG/JSON export.
 
-Run the synthetic geometry and end-to-end CLI checks:
+With the local source package extracted, run the synthetic geometry and end-to-end CLI checks:
 
 ```bash
 python -m unittest discover -s Homework/4/tests -v
@@ -88,12 +88,37 @@ python -m unittest discover -s Homework/4/tests -v
 Implementation follows the OpenCV marker detection and pose conventions:
 https://docs.opencv.org/4.x/d5/dae/tutorial_aruco_detection.html
 
-
 ## Captured fixed-orientation sequence
 
-The capture measurements are 10 cm marker sides and **3-inch (7.62 cm)** camera translations with no rotation. Use `shared_orientation.py` for the batch constant-orientation fit; the general `main.py` pipeline remains available for unconstrained camera motion. See [results and reproduction](outputs/captures_3inch_shared/README.md). This fit estimates mean steps of 8.06 cm and does not force agreement with the expected spacing.
-
+The capture measurements are 10 cm marker sides and **3-inch (7.62 cm)** camera translations with no rotation. Use `shared_orientation.py` for the batch constant-orientation fit; the general `main.py` pipeline remains available for unconstrained camera motion. This fit estimates mean steps of 8.06 cm and does not force agreement with the expected spacing.
 
 ## Final assignment writeup
 
-See [the six-part PDF](latex/report.pdf) and [editable LaTeX source](latex/report.tex). The source package is `outputs/hw4_source.zip`; submit it with `hw4_captures.zip` and the PDF. The report includes conditional pose covariance, all frame measurements, equations, parameters and reproduction commands.
+See [the six-part PDF](report.pdf). The editable LaTeX source is in the local source package. The source package is `outputs/hw4_source.zip`; submit it with `hw4_captures.zip` and the PDF. The report includes conditional pose covariance, all frame measurements, equations, and parameter settings.
+
+## Reproduce the final report measurements
+
+Extract the source package into the ME566 repository root and the capture archive into `Homework/4/` before running these commands from the repository root.
+
+```bash
+python3 -m venv .venv
+.venv/bin/python -m pip install -r Homework/4/requirements.txt
+.venv/bin/python Homework/4/calibrate_captures.py \
+  Homework/4/hw4_captures/cal_caps --output Homework/4/camera_cal.json
+.venv/bin/python Homework/4/shared_orientation.py \
+  Homework/4/hw4_captures/aruco_caps \
+  --calibration Homework/4/camera_cal.json \
+  --marker-length 0.10 --expected-step 0.0762 \
+  --output Homework/4/outputs/captures_3inch_shared
+.venv/bin/python Homework/4/build_report.py
+.venv/bin/python -m unittest discover -s Homework/4/tests -v
+mkdir -p Homework/4/outputs/latex
+(
+  cd Homework/4/latex &&
+  pdflatex -interaction=nonstopmode -halt-on-error -output-directory=../outputs/latex report.tex &&
+  pdflatex -interaction=nonstopmode -halt-on-error -output-directory=../outputs/latex report.tex &&
+  cp ../outputs/latex/report.pdf ../report.pdf
+)
+```
+
+The expected 3-inch spacing is for comparison only and does not enter the pose fit. The fixed-orientation estimator assumes that the camera did not rotate.
